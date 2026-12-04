@@ -16,29 +16,30 @@ Nothing here is guaranteed.
 All information is provided AS-IS: take it or leave it.
 Do your own fact-checks before you rely on any claim.
 
-**415 tips across 50 days** (2026-08-28 to 2026-11-20).
+**447 tips across 58 days** (2026-08-28 to 2026-12-04).
 
 | Language | Tips | Type system | Idioms | Stdlib gems | Perf and memory | Frontier |
 |---|--:|--:|--:|--:|--:|--:|
-| Rust | 106 | 19 | 28 | 34 | 14 | 11 |
-| C++ | 106 | 17 | 40 | 22 | 13 | 14 |
-| F# | 97 | 15 | 29 | 25 | 19 | 9 |
-| TypeScript | 106 | 16 | 38 | 30 | 8 | 14 |
+| Rust | 114 | 20 | 29 | 36 | 16 | 13 |
+| C++ | 114 | 19 | 42 | 23 | 14 | 16 |
+| F# | 105 | 17 | 31 | 27 | 20 | 10 |
+| TypeScript | 114 | 18 | 40 | 31 | 10 | 15 |
 
 `ledger.jsonl` is the machine-readable index: one JSON object per tip, with
 `date`, `language`, `category`, `title`, `tags`, `sources`, and `related`.
 
-## Today's highlights (2026-11-20)
+## Today's highlights (2026-12-04)
 
-- **Rust** `idiom` [Path::join with an absolute name throws the base away, and starts_with(root) still passes /srv/uploads/../etc/passwd](entries/2026-11-20.md)
-- **C++** `stdlib-ecosystem` [operator<< prints a uint8_t as a character and std::format prints it as a number, so moving a log line to std::format turns A into 65](entries/2026-11-20.md)
-- **F#** `perf-memory` [Seq.cache held 47.6 MB for a million short strings, read them back no faster than regenerating them, and keeps the source open if you stop early](entries/2026-11-20.md)
-- **TypeScript** `frontier` [Node 26.12.1 made TLS refuse 0x7f.0.0.1 as a host name, which 26.12.0 matched against a *.0.0.1 certificate while the socket dialled 127.0.0.1](entries/2026-11-20.md)
+- **Rust** `perf-memory` [reserve_exact(1) in a push loop reallocated 99,999 times for 100,000 items, where reserve(1) reallocated 15](entries/2026-12-04.md)
+- **C++** `frontier` [GCC 16.2 lists a private member through access_context::unchecked() that current() hides, until you call current() from inside the class](entries/2026-12-04.md)
+- **F#** `idiom` [A NaN is in a Set and not in a List: Set.contains nan is true, List.contains nan is false, and List.distinct keeps both copies](entries/2026-12-04.md)
+- **TypeScript** `type-system` [A string[] is assignable to (string | number)[], so a push of 8080 compiled under --strict and hostnames[2] was a number](entries/2026-12-04.md)
 
 Also in this entry:
 
-- **The functional angle** - "evaluate once" is a type in Rust and a call in F#, and only the call can hide what it keeps
-- **The security angle** - the string you checked is not the string you used
+- **The functional angle** - a capacity hint is a promise about the future, and three of the four languages let you break it one item at a time
+- **The security angle** - the walk, the widening and the dedupe each trust a choice the author made once, in one argument or one assignment
+- **FAQ** - 4 follow-up questions
 
 ## Specials
 
