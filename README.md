@@ -16,30 +16,29 @@ Nothing here is guaranteed.
 All information is provided AS-IS: take it or leave it.
 Do your own fact-checks before you rely on any claim.
 
-**447 tips across 58 days** (2026-08-28 to 2026-12-04).
+**459 tips across 61 days** (2026-08-28 to 2026-12-10).
 
 | Language | Tips | Type system | Idioms | Stdlib gems | Perf and memory | Frontier |
 |---|--:|--:|--:|--:|--:|--:|
-| Rust | 114 | 20 | 29 | 36 | 16 | 13 |
-| C++ | 114 | 19 | 42 | 23 | 14 | 16 |
-| F# | 105 | 17 | 31 | 27 | 20 | 10 |
-| TypeScript | 114 | 18 | 40 | 31 | 10 | 15 |
+| Rust | 117 | 21 | 30 | 37 | 16 | 13 |
+| C++ | 117 | 19 | 43 | 24 | 15 | 16 |
+| F# | 108 | 18 | 31 | 27 | 21 | 11 |
+| TypeScript | 117 | 18 | 40 | 32 | 11 | 16 |
 
 `ledger.jsonl` is the machine-readable index: one JSON object per tip, with
 `date`, `language`, `category`, `title`, `tags`, `sources`, and `related`.
 
-## Today's highlights (2026-12-04)
+## Today's highlights (2026-12-10)
 
-- **Rust** `perf-memory` [reserve_exact(1) in a push loop reallocated 99,999 times for 100,000 items, where reserve(1) reallocated 15](entries/2026-12-04.md)
-- **C++** `frontier` [GCC 16.2 lists a private member through access_context::unchecked() that current() hides, until you call current() from inside the class](entries/2026-12-04.md)
-- **F#** `idiom` [A NaN is in a Set and not in a List: Set.contains nan is true, List.contains nan is false, and List.distinct keeps both copies](entries/2026-12-04.md)
-- **TypeScript** `type-system` [A string[] is assignable to (string | number)[], so a push of 8080 compiled under --strict and hostnames[2] was a number](entries/2026-12-04.md)
+- **Rust** `stdlib-ecosystem` [Dropping a std::process::Child neither kills nor reaps it, so a sleep 30 kept running and a finished child stayed a zombie](entries/2026-12-10.md)
+- **C++** `idiom` [After nth_element the slot before the middle is not the lower middle, and on libstdc++ a sorted 0..9 had a median of 3.5](entries/2026-12-10.md)
+- **F#** `type-system` [A partial active pattern runs once for every arm that names it, so a four-arm match parsed 8080 four times, and a complete pattern parsed it once](entries/2026-12-10.md)
+- **TypeScript** `perf-memory` [Float64Array.prototype.sort() with no comparator sorted a million doubles in about 80 ms, where Array.sort with (left, right) => left - right took 430 to 680 ms](entries/2026-12-10.md)
 
 Also in this entry:
 
-- **The functional angle** - a capacity hint is a promise about the future, and three of the four languages let you break it one item at a time
-- **The security angle** - the walk, the widening and the dedupe each trust a choice the author made once, in one argument or one assignment
-- **FAQ** - 4 follow-up questions
+- **The functional angle** - a median by selection needs a mutable buffer in Rust and C++, and the immutable route in F# and TypeScript is a full sort
+- **The security angle** - a timeout that returns early drops the child, so every slow request leaves a process behind
 
 ## Specials
 
