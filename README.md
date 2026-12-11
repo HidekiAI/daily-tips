@@ -16,29 +16,29 @@ Nothing here is guaranteed.
 All information is provided AS-IS: take it or leave it.
 Do your own fact-checks before you rely on any claim.
 
-**459 tips across 61 days** (2026-08-28 to 2026-12-10).
+**463 tips across 62 days** (2026-08-28 to 2026-12-11).
 
 | Language | Tips | Type system | Idioms | Stdlib gems | Perf and memory | Frontier |
 |---|--:|--:|--:|--:|--:|--:|
-| Rust | 117 | 21 | 30 | 37 | 16 | 13 |
-| C++ | 117 | 19 | 43 | 24 | 15 | 16 |
-| F# | 108 | 18 | 31 | 27 | 21 | 11 |
-| TypeScript | 117 | 18 | 40 | 32 | 11 | 16 |
+| Rust | 118 | 21 | 30 | 37 | 16 | 14 |
+| C++ | 118 | 20 | 43 | 24 | 15 | 16 |
+| F# | 109 | 18 | 31 | 28 | 21 | 11 |
+| TypeScript | 118 | 18 | 41 | 32 | 11 | 16 |
 
 `ledger.jsonl` is the machine-readable index: one JSON object per tip, with
 `date`, `language`, `category`, `title`, `tags`, `sources`, and `related`.
 
-## Today's highlights (2026-12-10)
+## Today's highlights (2026-12-11)
 
-- **Rust** `stdlib-ecosystem` [Dropping a std::process::Child neither kills nor reaps it, so a sleep 30 kept running and a finished child stayed a zombie](entries/2026-12-10.md)
-- **C++** `idiom` [After nth_element the slot before the middle is not the lower middle, and on libstdc++ a sorted 0..9 had a median of 3.5](entries/2026-12-10.md)
-- **F#** `type-system` [A partial active pattern runs once for every arm that names it, so a four-arm match parsed 8080 four times, and a complete pattern parsed it once](entries/2026-12-10.md)
-- **TypeScript** `perf-memory` [Float64Array.prototype.sort() with no comparator sorted a million doubles in about 80 ms, where Array.sort with (left, right) => left - right took 430 to 680 ms](entries/2026-12-10.md)
+- **Rust** `frontier` [Rust 1.101 adds Vec::try_remove, so a stale index from a client is None instead of a panic, and VecDeque::remove already worked that way](entries/2026-12-11.md)
+- **C++** `type-system` [Since C++17, enum class Role : uint8_t accepts Role{7} from any byte without a check, while Role(7) and Role r = 7 are still refused](entries/2026-12-11.md)
+- **F#** `stdlib-ecosystem` [int "0x1F90" is 8080 and int "0xFFFFFFFF" is -1, because FSharp.Core's int reads hex, octal, binary, underscores and spaces that its own docs say Int32.Parse handles](entries/2026-12-11.md)
+- **TypeScript** `idiom` [JSON.stringify writes a Map and a Set as {}, and JSON.parse's any lets the empty snapshot be typed as State without a cast](entries/2026-12-11.md)
 
 Also in this entry:
 
-- **The functional angle** - a median by selection needs a mutable buffer in Rust and C++, and the immutable route in F# and TypeScript is a full sort
-- **The security angle** - a timeout that returns early drops the child, so every slow request leaves a process behind
+- **The functional angle** - a total function returns its failure as a value, and each of today's four tips is a partial function that panics, throws, or quietly says yes
+- **The security angle** - a value from the wire picks a branch nobody wrote, so Role{7} passes a role check and "0xFFFFFFFF" passes a size limit as -1
 
 ## Specials
 

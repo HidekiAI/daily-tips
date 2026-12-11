@@ -3198,7 +3198,7 @@ let first_roll = StdRng::seed_from_u64(42).random_range(1..=6_u32);    // 1 on 0
 | F# (.NET `Random(seed)`) | `[5; 1; 1; 4; 2]` on .NET 10 and 11, legacy algorithm kept on purpose | nowhere measured, but the docs disclaim it | nothing today; a documented risk on every major upgrade |
 | Rust (`rand`) | engine stream `572990626` on three versions | `random_range`, between 0.8 and 0.9 | pin the crate, or map bits to values with your own code |
 | C++ (`<random>`) | engine, by the standard (4123659995) | every distribution, between libstdc++ and libc++ | ship your own distribution, or one library everywhere |
-| TypeScript (Effect) | `withSeed(42)` repeats within a version | the seeded stream and the bound, between Effect 3 and 4 | pin Effect; `Math.random` needs a V8 flag to be pure at all |
+| TypeScript (Effect) | `withSeed(42)` repeats within a version | the seeded stream and the bound, between Effect 3 and 4 | pin Effect; JavaScript's `Math.random` needs a V8 flag to be pure at all |
 
 F# is the baseline here because it is the only one whose seeded values survived the upgrades I measured. And it is the only one that says it might not. The other three are honest that the mapping can move. Which is worse for a long-lived replay format: a guarantee nobody made, or a change that is clearly documented and still lands without a compile error?
 
@@ -3287,7 +3287,7 @@ impl SecureSeed {
 // fn generate_rsa_key(seed: SecureSeed) -> RsaKey   // a boot-time call must handle the error, not skip it
 ```
 
-This sketch was not compiled; `getrandom::fill` is the crate's documented call, which I did not check in this session. The point is the shape: failing to get entropy becomes a value the caller must handle.
+This sketch was not compiled; Rust `getrandom::fill` is the crate's documented call, which I did not check in this session. The point is the shape: failing to get entropy becomes a value the caller must handle.
 
 | Language | What the call site can do at first boot | Measured |
 | --- | --- | --- |
@@ -3473,7 +3473,7 @@ C++ is the baseline for this angle because the standard states the rule and the 
 
 ### The functional angle: if the generator is state, a copy of the world is a copy of the state
 
-Draws on the F# tip and all four measurements. Fork, snapshot and checkpoint copy the world. A pure generator makes the copy explicit: `let child = parent`. An impure one makes it implicit, and the implicit copy is the hazard.
+Draws on the F# tip and all four measurements. Fork, snapshot and checkpoint copy the world. A pure generator makes the copy explicit: F# `let child = parent`. An impure one makes it implicit, and the implicit copy is the hazard.
 
 ```fsharp
 // F#: splitting the stream is one visible line, instead of an invisible copy
@@ -3601,4 +3601,964 @@ let inline shout (value: ^T) = (^T : (member Shout : unit -> string) value)
 | TypeScript | not expressible: types are erased, so no call is chosen by type | you pass the implementation as a value (a dictionary of functions), which is the hand-written form of what the other three do |
 
 F# and C++ fail on the same shape for different reasons: F# records the extensions in scope when the constraint is asserted in the function body, and C++ splits the lookup in two and gives the second half only to ADL. Rust avoids the scope question altogether, and pays with the orphan rule. Which of the costs in the third column would you rather your library's users discover the hard way?
+
+
+## [2026-11-06.md](entries/2026-11-06.md)
+
+### The functional angle: a value that prints itself is a reflection walk in F#, generated code in Rust, a compile error in C++, and [object Object] in TypeScript
+
+Draws on the F# tip, with the same three-field reading measured in the other three languages. In a functional style a record is plain data, and plain data is expected to print, compare and hash itself from its definition alone. All four languages agree on that expectation for equality; for printing, they disagree about when the work is done.
+
+```fsharp
+// F#: free, and done at runtime by reflection on every call
+type Reading = { sensor_id: int; celsius: float; site: string }
+let boiler: Reading = { sensor_id = 7; celsius = 21.5; site = "boiler-room" }
+let line: string = $"reading {boiler}"
+```
+
+```rust
+// Rust: opt-in, and written out at compile time by the derive macro
+#[derive(Debug)]
+struct Reading { sensor_id: i32, celsius: f64, site: String }
+// format!("{:?}", reading) -> Reading { sensor_id: 7, celsius: 21.5, site: "boiler-room" }
+```
+
+```cpp
+// C++23: nothing to derive. std::format("{}", Sensor{ 42 }) fails with
+// "std::formatter must be specialized for each type being formatted" (g++ 16.2).
+```
+
+```typescript
+// TypeScript: `${reading}` is "[object Object]"; JSON.stringify(reading) walks own enumerable properties.
+```
+
+| Language | Free printing form | Per call, same three fields | What it costs |
+| --- | --- | --- | --- |
+| F# | generated `ToString` = `sprintf "%+A"` | 22,335 ns, 20,664 B | runtime reflection every call; multi-line output |
+| Rust | `#[derive(Debug)]`, `{:?}` | 124 ns | one line of opt-in per type; code size per type |
+| C++ | none | not expressible without writing a `formatter` | all of it is yours |
+| TypeScript | `JSON.stringify` | 59 ns | only own enumerable data; `${r}` prints nothing useful |
+
+The asymmetry worth noticing is not speed but timing. Rust's derive and a hand-written F# override both decide the text once, at compile time, while F#'s default decides it again on every call. C++26 reflection could move C++ into the first group without a hand-written formatter, and was not measured here.
+
+Which of your types print themselves today only because nobody wrote down what they should print?
+
+---
+
+
+## [2026-11-09.md](entries/2026-11-09.md)
+
+### The functional angle: walking a mixed tuple is a fold that can stop only in C++, and the other three each give up something different
+
+Draws on the C++ tip (`template for`). F# is the baseline here not because it is
+functional, but because it is the one language whose answer is reflection.
+
+The shape, in C++, F#, Rust and TypeScript alike: visit each element of
+`(7, 3.5, "eight")` and stop at the first `double`.
+
+```cpp
+// C++17: a fold over && short-circuits, so the step has to return a bool to stop.
+std::apply([&](const auto&... elements) {
+    ((++fold_visits, !std::is_same_v<std::decay_t<decltype(elements)>, double>) && ...);
+}, const_mixed);
+// C++26: an expansion statement says the same with a plain break.
+template for (const auto& const_element : const_mixed) {
+    ++loop_visits;
+    if constexpr (std::is_same_v<std::decay_t<decltype(const_element)>, double>) break;
+}
+// both: 2 visits
+```
+
+```fsharp
+// F#: tuples do not iterate; reflection hands back obj[]
+let fields = Microsoft.FSharp.Reflection.FSharpValue.GetTupleFields(box (7, 3.5, "eight"))
+// Object[] holding Int32, Double, String: every field boxed
+```
+
+| Language | Functional form | Stops after the double? | What it costs |
+| --- | --- | --- | --- |
+| F# | `FSharpValue.GetTupleFields` | yes, as an `obj[]` loop | every field boxed into an `Object[]`, and the static types are gone |
+| C++17 | `std::apply` plus a fold over `&&` | yes, 2 visits | the stop condition has to be the fold's `bool` value |
+| C++26 | `template for` plus `break` | yes, 2 visits | one instantiated body per element; GCC 16 only, here |
+| Rust | `for element in (7, 3.5, "eight")` | not expressible | E0277, "is not an iterator"; a `macro_rules!` per arity |
+| TypeScript | `for (const element of mixed)` | yes | the element is `string \| number`, so per-position types are lost (TS2322) |
+
+No language made the stop free and kept each element's own type, except C++ at
+compile time. What would a step that needs the previous element's type, not just
+its own, look like in the C++ fold, and in the `template for` loop?
+
+---
+
+
+## [2026-11-10.md](entries/2026-11-10.md)
+
+### The functional angle: a lambda that returns what it was given is refused in Rust, copied in C++ and shared in TypeScript
+
+Draws on the Rust tip (closure lifetimes), with C++ and TypeScript rows built for it. F# has no row: it has no borrowed return to get wrong, since a lambda returning its argument returns the same reference to a garbage-collected object.
+
+The shape is the identity-like projection: take a view of something, return part of it. Every language infers a lambda's return type, and each infers something different for "the thing I was given".
+
+```rust
+// Rust 1.99.1: refused at the definition
+let fn_same = |text: &str| text;   // error: lifetime may not live long enough
+```
+
+```cpp
+// C++20, GCC 16.2: compiles, and the deduced return type decays to a value
+auto fn_same_deduced  = [](const tracked_text& text) { return text; };                  // 1 copy
+auto fn_same_ref      = [](const tracked_text& text) -> const tracked_text& { return text; }; // 0 copies
+auto fn_same_decltype = [](const tracked_text& text) -> decltype(auto) { return (text); };   // 0 copies
+```
+
+```ts
+// TypeScript: objects are references, so the "same" value is the same object
+const fn_same = (text_holder: { body: string }) => text_holder;   // no copy, no lifetime
+```
+
+| Language | What the lambda's return is inferred as | What it costs |
+| --- | --- | --- |
+| Rust | a fresh lifetime unrelated to the argument | a compile error; fixed only by a `for<'a>` bound at creation (stable: a helper `fn`) |
+| C++ | a value: `auto` deduction drops `const&` | one copy constructor call per call, measured 1; `-> const T&` or `decltype(auto)` with `(text)` gets 0 |
+| TypeScript | the same reference | nothing per call; aliasing instead, so the caller can mutate what it was handed |
+
+The asymmetry is that C++ is the only one of the three that turns the mistake into work rather than an error or an alias, and `-Wall -Wextra` on GCC 16.2 said nothing about the copy. Rust's refusal is the price of the borrow being checked; C++'s copy is the price of it not being. Which one would you rather discover in a profiler?
+
+---
+
+
+## [2026-11-11.md](entries/2026-11-11.md)
+
+### The functional angle: failure as a value costs nanoseconds everywhere, and the exception it replaces costs microseconds that grow with the stack, except in JavaScript
+
+Draws on the F# tip only. The Rust, C++ and TypeScript rows were measured for this section, not taken from those tips, with the same shape: a check at the bottom of a call chain, failing, caught or matched at the top.
+
+The functional form is the same in all four: the failure is an ordinary return value, and each level passes it up with one branch.
+
+```rust
+// Rust 1.99.1: ? is the branch, Result<i64, &str> is two words on the stack
+fn validate_result(depth: u32, amount_cents: i64) -> Result<i64, &'static str> {
+    if depth == 0 {
+        return if amount_cents < 0 { Err("negative amount") } else { Ok(amount_cents) };
+    }
+    Ok(validate_result(depth - 1, amount_cents)? + 1)
+}
+```
+
+```cpp
+// C++23 (GCC 16.2): std::expected, with transform as the map over the success side
+std::expected<long, const char*> validate_expected(const int const_depth, const long const_amount_cents) {
+    if (const_depth == 0) {
+        return const_amount_cents < 0 ? std::expected<long, const char*>{std::unexpect, "negative amount"}
+                                      : std::expected<long, const char*>{const_amount_cents};
+    }
+    return validate_expected(const_depth - 1, const_amount_cents)
+        .transform([](const long const_checked_cents) { return const_checked_cents + 1; });
+}
+```
+
+```ts
+// TypeScript (Node 26.13): no Result in the language, so a discriminated union object
+type Checked = { ok: true; value: number } | { ok: false; reason: string }
+const const_fn_validate_result = (depth: number, amount_cents: number): Checked => {
+  if (depth === 0) return amount_cents < 0 ? { ok: false, reason: "negative amount" } : { ok: true, value: amount_cents }
+  const const_checked = const_fn_validate_result(depth - 1, amount_cents)
+  return const_checked.ok ? { ok: true, value: const_checked.value + 1 } : const_checked
+}
+```
+
+F# is the baseline row because it is the only one of the four where both forms are everyday idiom: `failwith` and `Result` sit side by side in ordinary F# code, so its row compares two things a reader would actually write.
+
+| Language | Functional form | Thrown, caught at depth 0 / 10 / 50 | As a value, depth 0 / 10 / 50 | What it costs |
+| --- | --- | --- | --- | --- |
+| F# (.NET 10) | `Result`, a `[<Struct>]` union | 1,449 / 3,951 / 6,500 ns | 11 / 11 / 57 ns | a struct copy per level, 0 bytes; the throw allocates 296 to 2,376 bytes |
+| Rust 1.99.1 | `Result` with `?` | `panic!` + `catch_unwind`: 3,412 / 5,896 / 17,032 ns | 1 / 10 / 299 ns | one branch per level; and under `panic = "abort"` there is nothing to catch |
+| C++ (GCC 16.2, `-O2`) | `std::expected` + `transform` | 1,436 / 4,712 / 18,807 ns | 1 / 13 / 317 ns | one branch per level; the throw also allocates the exception object on the heap (Itanium C++ ABI, as on Linux) |
+| TypeScript (Node 26.13) | union object `{ ok, ... }` | 1,565 / 1,950 / 2,838 ns | 57 / 36 / 180 ns | one object per level; the throw grows the least, partly because V8 records only `Error.stackTraceLimit` = 10 frames by default |
+
+One run each on an arm64 Docker VM, so read the columns as magnitudes; none of the harnesses behind this paragraph are shown in the entry. The recursion has to stay un-foldable for them to mean anything: in a second harness whose compiler folded the chain, the Rust throw measured flat (5.2, 4.9 and 5.0 microseconds at depth 0, 10 and 50), and with a volatile write after each call it grew again (Rust 5.4, 10.0 and 30.6; C++ 2.3, 8.9 and 33.1 microseconds).
+
+The asymmetry worth leading with is JavaScript's: its throw grew the least with depth. Part of that is the trace. V8, the JavaScript engine in Node.js, records only ten frames by default, and in that second harness a depth-50 throw cost 4,703 ns with `Error.stackTraceLimit` at 0, 5,847 ns at the default 10 and 11,436 ns at 100. Unwinding is not free either: with no trace at all, depth 50 still cost 80% of the default. The trace is part of an exception's price, and the only runtime here that caps it by default is the one where the trace is shortest when you need it.
+
+None of the four value forms, in Rust, C++, F# or TypeScript, needed `mut`, a mutable accumulator or a `let mutable`; the imperative cost here is all on the throwing side.
+
+Left open: if the trace is part of what makes the exception expensive, which of your errors would lose nothing if they carried no trace at all, and which would lose everything?
+
+---
+
+
+## [2026-11-13.md](entries/2026-11-13.md)
+
+### The functional angle: structural equality stops at the first field that has none, and only Rust refuses at the declaration
+
+Draws on the F# tip. One shape in four languages: a value type whose equality is derived from its fields, with one field that is a behaviour rather than data.
+
+```rust
+// Rust: refused where the type is declared
+trait Logger { fn write(&self, message: &str); }
+#[derive(PartialEq)]
+struct Handler { name: String, logger: Box<dyn Logger> } // E0369 on rustc 1.99.1
+```
+
+```cpp
+// C++20: compiles silently and compares the pointers
+struct Handler {
+    const std::string const_name;
+    const std::shared_ptr<Logger> const_logger;
+    bool operator==(const Handler&) const = default; // no warning under -Wall -Wextra
+};
+```
+
+| Language | Derived equality | Measured | What it costs |
+| --- | --- | --- | --- |
+| F# | record `=` | `false` for two loggers, `true` for one shared | silent reference fallback on an interface field; `[<NoEquality>]` moves the error to every comparison site |
+| Rust | `#[derive(PartialEq)]` | E0369 at the derive | you write `PartialEq` by hand and decide what the logger means for equality, once, at the type |
+| C++20 | `operator== = default` | `0` for two loggers, `1` for one shared | silent pointer comparison, the F# behaviour; the opt-out is `= delete` or a hand-written `operator==`, not an attribute |
+| TypeScript | none; `===` | not measured, true by definition | every object is reference-compared, so a deep equal is a library decision and so is its treatment of functions |
+
+The asymmetry worth noticing: F# and C++ both decided that "this field has some equality" is good enough, and both picked reference identity as that equality. Rust is the only one that asks whether the field type has the equality you meant.
+
+Left hanging: when a value carries a dependency, is the dependency part of the value at all, or should the type that gets compared never have held it?
+
+---
+
+
+## [2026-11-17.md](entries/2026-11-17.md)
+
+### The functional angle: cleanup is a function of the guarded value, and only Rust's DropGuard lets the commit hand that value back
+
+Draws on the Rust, F# and TypeScript tips. The C++ tip is about deduction, not cleanup, and stays out.
+
+Each language here wraps a body in "acquire, run, release", and the release is a function. The difference is what that function is given and who decides whether it runs.
+
+```rust
+// Rust 1.100.0: the release takes the value; the commit takes the guard and returns the value
+let pending = DropGuard::new(staged_rows, |left_over: Vec<String>| roll_back(left_over));
+let committed_rows: Vec<String> = DropGuard::dismiss(pending);
+```
+
+```fsharp
+// F# 10: lock is a higher-order function over any reference type
+let new_balance = lock account_gate (fun () -> withdraw account amount)
+```
+
+```ts
+// TypeScript 7.0.2: the release belongs to the try block, not to the promise
+async function with_connection(): Promise<number> {
+    try { return await write_rows() } finally { close_connection() }
+}
+```
+
+| Language | Functional form | What it costs |
+| --- | --- | --- |
+| F# | `lock gate (fun () -> ...)`, and `use` for `IDisposable` | `lock` is generic over `'T : not struct`, so the wrong primitive type-checks: on a `System.Threading.Lock` it took a `Monitor` (measured). `use` refuses the ref struct `Lock.Scope` outright (FS0193 in a function, FS0431 at script level). |
+| Rust | `DropGuard::new(value, FnOnce(T))` plus `DropGuard::dismiss` | Each guard has its own closure type, so a struct that stores one needs a type parameter or a `Box<dyn FnOnce(T)>` (not measured). The cleanup cannot run twice, because `FnOnce` consumes it. |
+| C++ | none in the standard; `std::experimental::scope_exit` from the Library Fundamentals TS v3, or a hand-written RAII class | `scope_exit` compiled and ran on GCC 16.2.0, but it is outside the standard, so portable code still writes and reviews its own guard. |
+| TypeScript | `try { return await body() } finally { release() }` | The `await` is load-bearing and invisible to the type checker: without it the release ran before the body finished (`connection opened -> connection closed -> rows written`, measured). |
+
+The immutability note runs in Rust's favour here: the tip's `let mut mut_pending` exists only because the snippet pushes a row through `DerefMut`. The commit itself takes the guard by value, so no binding has to change for the decision "keep it" to be made. The TypeScript form decides by control flow, which is exactly where its failure came from; the F# failure came from `lock` accepting any reference type.
+
+The thread to leave hanging: if the release function could see the value and the outcome, what would your own TypeScript `finally` blocks and Rust `Drop` impls do differently on the error path than on the success path?
+
+---
+
+
+## [2026-11-18.md](entries/2026-11-18.md)
+
+### The functional angle: a default is either a value or a function, and only the function form waits to see whether it is needed
+
+Draws on the F# tip, with TypeScript `??` from the TypeScript tip as the odd one out. All four languages are strict, so a fallback written as a value is computed before the call; laziness has to be spelled as a function, and three of the four make the eager spelling the shorter one.
+
+Rust has the same pair as F#, and the counting closure shows the one asymmetry worth noticing: the lazy form takes `FnOnce`, so a closure that counts its own calls has to be passed as `&mut`, while the eager form just calls it.
+
+```rust
+// Rust 1.100.0, edition 2024
+fn main() {
+    let mut mut_load_calls = 0;
+    let mut mut_fn_load_default_port = || {
+        mut_load_calls += 1;
+        8080
+    };
+    let configured_port: Option<u16> = Some(9000);
+    let eager_port = configured_port.unwrap_or(mut_fn_load_default_port()); // runs the closure
+    let lazy_port = configured_port.unwrap_or_else(&mut mut_fn_load_default_port); // does not
+    println!("unwrap_or {eager_port}, unwrap_or_else {lazy_port}, load calls {mut_load_calls}");
+}
+```
+
+C++ has no lazy `value_or`. The nearest is the C++23 monadic `or_else`, which takes a function but returns another `std::optional`, so the lazy version is one dereference longer:
+
+```cpp
+// C++23 (-std=c++23), GCC 16.2.0 and Debian clang 19.1.7
+#include <cstdio>
+#include <optional>
+
+int load_calls = 0;
+int load_default_port() {
+    ++load_calls;
+    return 8080;
+}
+
+int main() {
+    const std::optional<int> const_configured_port = 9000;
+    const int const_eager_port = const_configured_port.value_or(load_default_port()); // runs it
+    const std::optional<int> const_lazy_port = const_configured_port.or_else(
+        [] { return std::optional<int>{load_default_port()}; }); // does not
+    std::printf("value_or %d, or_else %d, load calls %d\n", const_eager_port, *const_lazy_port, load_calls);
+}
+```
+
+| Language | Eager form | Lazy form | Fallback calls with a value present (eager / lazy) |
+| --- | --- | --- | --- |
+| F# | `Option.defaultValue x` | `Option.defaultWith f` | 1 / 0 |
+| Rust | `unwrap_or(x)` | `unwrap_or_else(f)` | 1 / 0 |
+| C++ | `value_or(x)` | `or_else(f)` (C++23), returns `optional` | 1 / 0, GCC 16.2.0 and Debian clang 19.1.7 |
+| TypeScript | none built in | `a ?? b`, an operator | not applicable / 0 |
+
+TypeScript is the only one where the short spelling is the lazy one, because `??` is syntax rather than a function, so its right side is never an argument. Nothing in the other three warns by default: Rust Clippy 0.1.100 has `or_fun_call` for `unwrap_or(f())`, and it fired only with `-W clippy::or_fun_call`.
+
+If the lazy form is always at least as correct, what is it about a closure in a hot path that still makes the eager spelling the one people reach for?
+
+---
+
+
+## [2026-11-19.md](entries/2026-11-19.md)
+
+### The functional angle: a type test that returns an Option is the safe shape in all four languages, and it still answers about the value you passed, not the one you meant
+
+Draws on the Rust and TypeScript tips; the C++ and F# rows were measured for this section (g++ 16.2.0, `dotnet fsi` on .NET 11.0.0).
+
+Each language has a type test shaped like a function to an optional value, and each one keeps a throwing twin beside it. The Option-shaped form is the functional one: absence is a value you must handle, not an exception you might not catch. What none of them can do is know which value you meant to ask about.
+
+```fsharp
+// F#: tryUnbox returns an Option; unbox throws
+let holder: obj = box 42u
+tryUnbox<uint32> holder // Some 42u
+tryUnbox<string> holder // None
+// unbox<string> holder  -> InvalidCastException
+```
+
+```rust
+// Rust: downcast_ref returns an Option; there is no throwing form in std
+let holder: Box<dyn std::any::Any> = Box::new(42u32);
+holder.downcast_ref::<u32>(); // Some(42)
+holder.downcast_ref::<String>(); // None
+```
+
+```cpp
+// C++17: the pointer form of any_cast is the optional-shaped one
+std::any holder = 42u;
+std::any_cast<unsigned>(&holder);     // non-null
+std::any_cast<std::string>(&holder);  // nullptr
+// std::any_cast<std::string>(holder) -> throws std::bad_any_cast ("bad any_cast")
+```
+
+```typescript
+// TypeScript: a type predicate narrows instead of returning a wrapper
+const fn_message_or_none = (caught: unknown): string | undefined =>
+    Error.isError(caught) ? caught.message : undefined;
+```
+
+| Language | Option-shaped test | Throwing twin | What it actually compares |
+| --- | --- | --- | --- |
+| F# | `tryUnbox<string>` gave `None` | `unbox<string>` threw `InvalidCastException` | the runtime type of the boxed object; the default shape since the `:?` pattern is the same test |
+| Rust | `downcast_ref::<String>()` gave `None` | none in std; any `unwrap` is yours | the `TypeId` of the concrete type behind the `dyn Any`, which for `&boxed` is the Box |
+| C++ | `any_cast<std::string>(&holder)` gave `nullptr` | `any_cast<std::string>(holder)` threw `bad_any_cast` | the stored type of the `std::any` |
+| TypeScript | `Error.isError`, a `value is Error` predicate | none; `instanceof` never throws either | an internal slot, while `instanceof` compares the prototype chain of this realm |
+
+No language here needs `mut` for any of it, and none of the four Option-shaped forms allocates; the cost is entirely in the meaning. An Option makes absence explicit, but in the Rust tip and the TypeScript tip the `None` and the `false` were correct answers to the wrong question, and nothing about the return type can say so.
+
+If every one of these tests is honest, where in your code would you put the check that you asked about the right value?
+
+---
+
+
+## [2026-11-20.md](entries/2026-11-20.md)
+
+### The functional angle: "evaluate once" is a type in Rust and a call in F#, and only the call can hide what it keeps
+
+This draws on the F# tip (`Seq.cache`) and, for the comparison, on the lazy sequences of the other three languages. It runs one shape: a lazy pipeline that two consumers need to read.
+
+In F#, laziness and replay are the same type: a `seq<'T>` can be enumerated any number of times, and each enumeration re-runs the source. `Seq.cache` changes that without changing the type, so the reader of a `seq<string>` cannot tell whether it re-runs the work or holds 47.6 MB.
+
+```fsharp
+// F#: both have the type seq<string>
+let rows_recomputed = seq { for row in 1 .. 1_000_000 -> string row }
+let rows_kept = Seq.cache rows_recomputed // one call, same type, now a buffer
+```
+
+In Rust the choice cannot hide, because an `Iterator` is consumed by the first pass (`sum` and `count` take `self` by value), so a second reader needs either a new iterator or a collection, and the collection is a different type:
+
+```rust
+// Rust: the second consumer forces the decision into the types
+let rows_kept: Vec<String> = (1..=1_000_000).map(|row| row.to_string()).collect();
+let total_length: usize = rows_kept.iter().map(String::len).sum();
+```
+
+| Language | "Evaluate once" form | What it costs |
+| --- | --- | --- |
+| F# | `Seq.cache` (same `seq` type) or `Array.ofSeq` | measured: 47,585,232 bytes kept for 1M rows; first pass 394 ms against 175 ms uncached; replay 187 ms against 4 ms for an array |
+| Rust | `collect::<Vec<_>>()` | a `Vec` in the signature; an iterator cannot be replayed at all, so there is no hidden middle ground (not measured today) |
+| C++ | `std::ranges::to<std::vector>()` (C++23) | a view re-runs its adaptors on every iteration, as the [2026-10-27 C++ tip](2026-10-27-extra-7-of-12.md) measured; the vector is the only cache in std (not measured today) |
+| TypeScript | `Array.from(generator)` | a generator is single-use like a Rust iterator, but silently: the second loop sees nothing instead of failing to compile ([2026-10-27 TypeScript tip](2026-10-27-extra-7-of-12.md)) |
+
+The asymmetry worth noticing: F# is the only one of the four where "replayable" is the default and "kept in memory" is invisible in the type. The thread left open: if a function in your code returns `seq<'T>`, does its signature tell the caller whether iterating twice costs time or costs memory?
+
+---
+
+
+## [2026-11-24.md](entries/2026-11-24.md)
+
+### The functional angle: n copies of one value cost n - 1 clones in Rust, n or more copies in C++, and none in F# and TypeScript, which share one reference
+
+This draws on the Rust tip (`repeat_n`) and measures the same shape in the other three languages: build a list of three equal values from one template.
+
+F# is the baseline for this shape because sharing is its default: `List.replicate` copies nothing, which is safe exactly as long as the value is immutable.
+
+F#, .NET SDK 10.0.404:
+
+```fsharp
+type Payload = { mutable session_id: int }
+let template_payload = { session_id = 7 }
+let replicated = List.replicate 3 template_payload
+printfn "List.replicate all same reference: %b" (replicated |> List.forall (fun payload -> obj.ReferenceEquals(payload, template_payload)))
+replicated.Head.session_id <- 99
+printfn "after mutating head, last session_id = %d" (List.last replicated).session_id
+let immutable_payloads = List.replicate 3 {| session_id = 7 |}
+printfn "anonymous record replicate same reference: %b" (obj.ReferenceEquals(immutable_payloads.[0], immutable_payloads.[2]))
+```
+
+Output: `true`, `99`, `true`. One `mutable` field and the three "copies" turn out to be one record.
+
+C++23, GCC 16.2.0:
+
+```cpp
+#include <cstdio>
+#include <ranges>
+#include <vector>
+static int copy_count = 0;
+struct Payload {
+    int session_id = 7;
+    Payload() = default;
+    Payload(const Payload& other) : session_id(other.session_id) { ++copy_count; }
+    Payload(Payload&&) = default;
+};
+int main() {
+    Payload template_payload;
+    copy_count = 0;
+    std::vector<Payload> filled(3, template_payload);
+    std::printf("vector(3, p): copies=%d\n", copy_count);
+    copy_count = 0;
+    auto repeated = std::views::repeat(template_payload, 3) | std::ranges::to<std::vector>();
+    std::printf("views::repeat(p, 3) | to<vector>: copies=%d size=%zu\n", copy_count, repeated.size());
+    copy_count = 0;
+    auto moved_in = std::views::repeat(Payload{}, 3) | std::ranges::to<std::vector>();
+    std::printf("views::repeat(Payload{}, 3) | to<vector>: copies=%d\n", copy_count);
+}
+```
+
+Output: `copies=3`, `copies=4 size=3`, `copies=3`. The view holds its own copy of an lvalue, then copies it out three times.
+
+TypeScript, tsc 7.0.2 `--strict`, Node v26.13.1:
+
+```ts
+interface Payload { session_id: number }
+const shared_slots: Payload[] = new Array<Payload>(3).fill({ session_id: 7 })
+shared_slots[0]!.session_id = 99
+console.log("fill: last session_id =", shared_slots[2]!.session_id)
+const separate_slots: Payload[] = Array.from({ length: 3 }, (): Payload => ({ session_id: 7 }))
+separate_slots[0]!.session_id = 99
+console.log("Array.from: last session_id =", separate_slots[2]!.session_id)
+```
+
+Output: `fill: last session_id = 99`, `Array.from: last session_id = 7`.
+
+| Language | Form | Copies for 3 items | What it costs |
+| --- | --- | --- | --- |
+| F# | `List.replicate 3 template` | 0 | nothing while the record is immutable; one `mutable` field made a change to item 0 show up in item 2 |
+| Rust | `iter::repeat_n(template, 3)` | 2 clones | the last item is the original, moved; needs `T: Clone` |
+| Rust | `iter::repeat(template).take(3)` | 3 clones | one clone more, and the original is dropped |
+| C++ | `std::vector<T>(3, template)` | 3 copies | the original is kept, so one copy more than needed when it is dead afterwards |
+| C++23 | `views::repeat(template, 3) \| ranges::to<std::vector>()` | 4 copies | one into the view plus three out; 3 when the template is a prvalue |
+| TypeScript | `new Array(3).fill(template)` | 0 | one shared object; mutating slot 0 changed slot 2 to 99 |
+| TypeScript | `Array.from({ length: 3 }, () => ({ ... }))` | 3 objects | separate objects, built by a factory instead of copied |
+
+The asymmetry worth leading with is mutability, not speed. F# and TypeScript get the zero-copy row from the same mechanism, a shared reference, and only F# makes it safe by default; TypeScript reaches the same row with a mutable object and silently aliases it. Rust cannot alias at all without saying `Rc` or `Arc`, so its cheapest honest form is the one that moves the last copy instead of sharing.
+
+Which of your "n copies" are really "n names for one object", and would the code that reads them still be correct the day someone adds a mutable field?
+
+---
+
+
+## [2026-11-25.md](entries/2026-11-25.md)
+
+### The functional angle: building a map from pairs is a fold whose collision rule nobody wrote, and the four languages ship different ones
+
+This draws on the F# tip, plus the Rust and C++ rows its "Why it matters" quoted. `Map.ofList`, `collect`, a range constructor and `new Map` are all the same fold: start empty, insert each pair. The only decision inside that fold is what happens on the second `port`, and none of these calls has a parameter for it.
+
+The asymmetry worth leading with is Rust's. Last-wins is one expression; first-wins has no `collect` form, so it takes a `let mut` map and the entry API:
+
+```rust
+// Rust, rustc 1.100.0
+use std::collections::HashMap;
+
+let settings = [("port", "80"), ("host", "db1"), ("port", "8080")];
+let last_wins: HashMap<_, _> = settings.into_iter().collect(); // port = 8080
+let mut first_wins = HashMap::new();
+for (key, value) in settings {
+    first_wins.entry(key).or_insert(value); // port = 80
+}
+```
+
+C++ ships the opposite default, and its last-wins form is the loop:
+
+```cpp
+// C++23, GCC 16.2
+const std::vector<std::pair<std::string, std::string>> settings{{"port", "80"}, {"host", "db1"}, {"port", "8080"}};
+const std::map<std::string, std::string> first_wins(settings.begin(), settings.end()); // port = 80
+std::map<std::string, std::string> last_wins;
+for (const auto& [key, value] : settings) { last_wins.insert_or_assign(key, value); } // port = 8080
+```
+
+TypeScript keeps the last in both of its one-liners, and then a third API reads the same data the other way:
+
+```ts
+// TypeScript, Node 26.13.1
+const settings: Array<[string, string]> = [["port", "80"], ["host", "db1"], ["port", "8080"]]
+new Map(settings).get("port") // "8080"
+Object.fromEntries(settings)["port"] // "8080"
+new URLSearchParams("port=80&host=db1&port=8080").get("port") // "80"
+```
+
+| Language | Functional form | `port` after `80` then `8080` | What it costs |
+| --- | --- | --- | --- |
+| F# | `Map.ofList`, `dict` | 8080 | last wins is the default; refusing means a .NET call (`ToDictionary`, `Dictionary(seq)`), not an F# one |
+| Rust | `.collect::<HashMap<_, _>>()` | 8080 | first wins or refuse has no `collect` form: a `let mut` map and `entry().or_insert` (80) |
+| C++ | `std::map(first, last)` | 80 | first wins, silently, including from an initializer list; last wins is an `insert_or_assign` loop (8080) |
+| TypeScript | `new Map(pairs)`, `Object.fromEntries` | 8080 | `URLSearchParams.get` on the same pairs answers 80, so one language holds both rules |
+
+F# is the baseline here only because its two forms are the ones a reader reaches for first; it is no freer than the others, it simply picked last-wins for you, as Rust's `collect` did. The interesting row is Rust's: the immutable form exists for exactly one of the three policies.
+
+Left hanging: when a fold has to choose, should the choice live in the name of the function you call, in the type of the map you get back, or in the data, as a refusal to contain a duplicate at all?
+
+---
+
+
+## [2026-11-27.md](entries/2026-11-27.md)
+
+### The functional angle: filling n slots from one value copies in Rust and C++ and aliases in F# and TypeScript, so the value form is safe only where values are values
+
+Draws on the F# tip, with the Rust and C++ rows from its "Why it matters". The functional shape is the same everywhere: a collection built from a constant versus one built from a function of the index. Where the language copies on construction, the constant form is safe and the function form is a style choice; where it shares references, the function form is the only correct one for a mutable element.
+
+Rust, where the copy is a `Clone` you can see in the type:
+
+```rust
+// Rust 1.100
+use std::{cell::RefCell, rc::Rc};
+
+fn main() {
+    // vec![value; n] clones the value n - 1 times and moves the original into the last slot.
+    let mut worker_queues: Vec<Vec<&str>> = vec![Vec::new(); 3];
+    worker_queues[0].push("job-a");
+    println!("{:?}", worker_queues.iter().map(Vec::len).collect::<Vec<_>>()); // [1, 0, 0]
+
+    // Sharing has to be spelled out, and the count says so.
+    let shared_queues = vec![Rc::new(RefCell::new(Vec::<&str>::new())); 3];
+    shared_queues[0].borrow_mut().push("job-a");
+    println!("{}", Rc::strong_count(&shared_queues[0])); // 3
+
+    // Clone copies the contents, not the reservation: only the moved original keeps it.
+    let buffers: Vec<Vec<u8>> = vec![Vec::with_capacity(64); 3];
+    println!("{:?}", buffers.iter().map(Vec::capacity).collect::<Vec<_>>()); // [0, 0, 64]
+}
+```
+
+TypeScript 7.0, run on Node 26 (plain JavaScript behaves the same):
+
+```typescript
+// TypeScript 7.0, run on Node 26
+const shared_queues: string[][] = new Array<string[]>(3).fill([]);
+shared_queues[0]?.push("job-a");
+console.log(shared_queues.map((queue) => queue.length)); // [ 1, 1, 1 ]
+
+const own_queues: string[][] = Array.from({ length: 3 }, (): string[] => []);
+own_queues[0]?.push("job-a");
+console.log(own_queues.map((queue) => queue.length)); // [ 1, 0, 0 ]
+
+// map skips holes, so this array is still three empty slots, not three arrays.
+const never_filled: string[][] = new Array<string[]>(3).map((): string[] => []);
+console.log(0 in never_filled); // false
+```
+
+| Language | Value form | One push to slot 0 | Factory form | What it costs |
+| --- | --- | --- | --- | --- |
+| F# | `Array.create 3 (ResizeArray())` | `[1; 1; 1]`, one object | `Array.init 3 (fun _ -> ResizeArray())` | nothing extra; the value form is the bug |
+| Rust | `vec![Vec::new(); 3]` | `[1, 0, 0]` | `(0..3).map(...).collect()` | `n - 1` clones; sharing needs `Rc` (count 3); clones drop capacity, `[0, 0, 64]` |
+| C++ | `std::vector(3, proto)` | `1 0 0` | a loop or `ranges::to` | `n` copies; sharing needs `shared_ptr` (use_count 3); copies of a `reserve(64)` vector had capacity 0 |
+| TypeScript | `new Array(3).fill([])` | `[1, 1, 1]`, one object | `Array.from({ length: 3 }, () => [])` | nothing extra; `new Array(3).map(...)` is the trap inside the fix, three holes |
+
+The asymmetry is about defaults, not about functional style: F# and TypeScript are the two languages here whose ordinary values are references, so "fill with this value" means "fill with this pointer". Rust and C++ make the same program safe by copying, and charge for it in clones and in the reservation each clone forgets. F# is the baseline row for a reason specific to this shape: its own immutable values make the value form correct, and the trap opens only when a .NET mutable type is the element.
+
+Left hanging: if a collection of a mutable type is filled once and then shared out per worker, is the factory form enough, or should the type itself have been something one worker cannot hand to another?
+
+---
+
+
+## [2026-11-28.md](entries/2026-11-28.md)
+
+### The functional angle: Rust derives an instance from the type parameters, F# and C++ from the fields, and TypeScript derives nothing, so its phantom parameter is not even a distinction
+
+This draws on the Rust tip. Typeclass-style deriving is an FP idea (a `deriving` clause writes the instance from the shape of the data), and the four languages disagree about which shape it reads.
+
+F# is the baseline here because its record equality and comparison are derived by default and decided per field. A record whose type parameter is a pure tag compares fine even when the tag type forbids equality:
+
+F# (measured, FSharp.Core 11.0.0):
+
+```fsharp
+[<NoEquality; NoComparison>]
+type Socket = { descriptor: int }
+type TypedId<'T> = { raw: uint64 }
+let first_id : TypedId<Socket> = { raw = 42UL }
+let second_id : TypedId<Socket> = { raw = 42UL }
+printfn "phantom equal: %b compare: %d" (first_id = second_id) (compare first_id second_id)
+```
+
+The F# script prints `phantom equal: true compare: 0`. Change the F# field to `inner: 'T list` and the same comparison is FS0001, "The type Socket does not support the equality constraint", because now a field needs it.
+
+TypeScript (measured, tsc 7.0.2 --strict) has no derived instances at all, and structural typing goes further: a type parameter that no member uses is erased from the structure, so it does not distinguish anything:
+
+```ts
+type Socket = { descriptor: number };
+type User = { name: string };
+type TypedId<T> = { raw: bigint };
+const socket_id: TypedId<Socket> = { raw: 42n };
+const user_id: TypedId<User> = socket_id; // phantom T is erased from the structure: no error
+type BrandedId<T> = { raw: bigint; readonly __tag?: T };
+const branded_socket: BrandedId<Socket> = { raw: 42n };
+const branded_user: BrandedId<User> = branded_socket; // T now appears in a member
+console.log(user_id.raw, branded_user.raw);
+```
+
+In TypeScript, the assignment on line 5 is accepted; only the branded version, where `T` appears in a member, is TS2322.
+
+| Language | Derived from | Phantom `TypedId<T>`, T without copy or equality | Wrapper over a shared pointer to a non-copyable T | What it costs |
+| --- | --- | --- | --- | --- |
+| F# | the fields | `=` true, `compare` 0 | `'T list` field: FS0001 | nothing for a tag; a field that holds `'T` inherits its constraint |
+| Rust | the type parameters | not `Copy` (E0382), not `==` (E0369) | `Shared<T>` over `Arc<T>`: not `Clone` (E0599) | a hand-written impl per trait to drop the bound |
+| C++ | the members (`= default`) | trivially copyable, `==` works | `shared_ptr<T>` member: copyable; `unique_ptr<T>` member: not | none up front, but a member change silently changes the class's copyability |
+| TypeScript | nothing is derived | `TypedId<Socket>` assignable to `TypedId<User>` | not applicable: `===` is identity | a phantom tag needs a real member (`__tag?: T`) to mean anything |
+
+Immutability is not the issue in any row: every type here is immutable. The asymmetry is about who answers "can this be copied or compared": Rust asks the declaration, F# and C++ ask the data, and TypeScript only asks the shape at the assignment.
+
+The thread left hanging: Rust's answer is the conservative one, since replacing the derive with a wider hand-written impl later only adds impls, while a C++ or F# type can lose its copy or equality the day a field changes. Which of those two failure modes would your own library's users find first?
+
+---
+
+
+
+## [2026-11-29.md](entries/2026-11-29.md)
+
+### The functional angle: "every value passes" says yes to no value, so Rust and F# hide the default for a missing bound in a method name, C++ makes you spell it, and TypeScript will not compile the comparison until you do
+
+This draws on the Rust tip. `is_none_or` is `forall` over a zero-or-one collection, and the four languages differ in how visible they make its answer for the empty case.
+
+F# is the baseline because `Option.forall` and `Option.exists` are its native names for the shape, and they make the split explicit. F# (measured, FSharp.Core 11.0.0):
+
+```fsharp
+let now_unix_sec = 1_800_000_000L
+let missing_expiry: int64 option = None
+printfn "Option.forall None = %b, Option.exists None = %b"
+    (Option.forall (fun expiry -> expiry > now_unix_sec) missing_expiry)
+    (Option.exists (fun expiry -> expiry > now_unix_sec) missing_expiry)
+// Option.forall None = true, Option.exists None = false
+```
+
+C++23 has the combinator but no named default, so the default sits in the code as a literal. It also lets you skip the combinator: comparing an `optional` with a value compiles, and `nullopt` orders below every value. C++23 (measured, g++ 16.2.0 `-Wall -Wextra`, no warning):
+
+```cpp
+// C++23
+std::optional<std::int64_t> missing_expiry;
+bool or_true = missing_expiry.transform([&](std::int64_t expiry) { return expiry > now_unix_sec; }).value_or(true); // 1
+bool compare_raw = missing_expiry > now_unix_sec; // 0: nullopt is less than any value
+```
+
+TypeScript under `--strict` is the only one that refuses to pick. TypeScript (measured, tsc 7.0.2):
+
+```ts
+// TypeScript
+type Token = { expires_at_unix_sec?: number };
+const missing: Token = {};
+const is_valid: boolean = missing.expires_at_unix_sec > now_unix_sec; // TS18048: possibly undefined
+const is_valid_or_missing: boolean = missing.expires_at_unix_sec === undefined || missing.expires_at_unix_sec > now_unix_sec; // true
+```
+
+| Language | Functional form | Missing expiry gives | What it costs |
+| --- | --- | --- | --- |
+| F# | `Option.forall` / `Option.exists` | `true` / `false` (measured) | the default is the choice of name, which reads as a style choice |
+| Rust | `is_none_or` / `is_some_and` | `true` / `false` (measured) | the same, plus a default-on lint that steers `map_or(true, ..)` to the fail-open name |
+| C++23 | `transform(pred).value_or(default)` | whatever literal you wrote; a bare `opt > now` gives `false` (measured) | the default is visible, and the shortcut that hides it compiles without a warning |
+| TypeScript | `expiry === undefined \|\| expiry > now` | `true` here, because the code says so | nothing to forget: TS18048 refuses the comparison until the missing case is written |
+
+Immutability is not the issue in any row: every value here is immutable. The asymmetry is where the decision is recorded, as a name, a literal, an ordering rule, or a compile error.
+
+The thread left hanging: the C++ ordering rule fails closed for `expiry > now` and fails open for `expiry < now` written as "reject if expired". Which of your checks would flip if someone inverted the comparison to read more naturally?
+
+---
+
+
+## [2026-11-30.md](entries/2026-11-30.md)
+
+### The functional angle: "keep the first n" and "refuse more than n" are two different functions, and only some libraries name both
+
+Drawn from the Rust tip (`take` as a cap) and the F# tip (a default that is a value, not a refusal).
+
+The Rust tip's bug is a total function used where a partial one was meant: "the first n bytes" always succeeds, "the body, if it is at most n bytes" can fail. Written as the same shape in each language:
+
+```fsharp
+// F#: Seq.truncate is the total one, Seq.take the refusing one
+let first_bytes = Seq.truncate 4 [1; 2; 3; 4; 5]   // [1; 2; 3; 4], no error
+let refused = try Seq.take 6 [1; 2; 3; 4; 5] |> Seq.toList |> Some with _ -> None // None
+```
+
+```rust
+// Rust: no refusing adaptor in std; the extra element is the check
+let readings = [1, 2, 3, 4, 5];
+let at_most_four: Option<Vec<i32>> = {
+    let taken: Vec<i32> = readings.iter().copied().take(4 + 1).collect();
+    (taken.len() <= 4).then_some(taken) // None: there was a fifth
+};
+```
+
+| Language | Refusing form | What it costs |
+| --- | --- | --- |
+| F# | `Seq.take n` throws past the end; `Seq.truncate n` keeps the prefix | both named in FSharp.Core; the refusing one throws instead of returning `Option` |
+| Rust | none in `std::io` or `Iterator`; `take(n + 1)` plus a length check | one extra element and a hand-written comparison |
+| C++ | `views::take` truncates; no refusing view in std | hand-written `ranges::distance` check, which walks the range |
+| TypeScript | `slice(0, n)` truncates; nothing refuses | `length > n` check before slicing |
+
+The F# tip adds the other half: a zeroed struct union is a total "always some case", where a reference union's null was an accidental refusal. Which of your "first n" calls was meant to be a refusal all along?
+
+---
+
+
+## [2026-12-01.md](entries/2026-12-01.md)
+
+### The functional angle: a pipeline's last step decides where the result lives, and only C++23 lets you say where
+
+Drawn from the Rust tip (arena-backed `Vec`), with C++ measured for the comparison. The functional shape is "transform every row and gather the results"; the question is whether the gathering step can be pointed at an arena.
+
+```rust
+// Rust 1.100: the functional form cannot name an allocator...
+let doubled: Vec<u32> = rows.iter().map(|row| row * 2).collect();   // always Global
+// ...so the arena version is a mutable target plus extend:
+let mut mut_doubled_in_arena = Vec::with_capacity_in(rows.len(), &arena);
+mut_doubled_in_arena.extend(rows.iter().map(|row| row * 2));        // 1 arena allocation
+```
+
+```cpp
+// C++23: ranges::to forwards extra arguments to the container constructor,
+// so the pipeline itself can end in the arena.
+auto doubled = rows | std::views::transform([](int row) { return row * 2; })
+                    | std::ranges::to<std::pmr::vector<int>>(&arena);
+// doubled.get_allocator().resource() == &arena
+```
+
+| Language | Functional form into an arena | Arena allocations for 100 rows | What it costs |
+| --- | --- | --- | --- |
+| F# | not expressible: `Array.map`, `List.map` and `Seq.toArray` take no allocator, the GC owns every result | not measured | the baseline: with no allocator in the type there is nothing to leak out of, and nothing to bound with |
+| Rust | not expressible: `collect()` builds only `Vec<T, Global>` (E0277 otherwise) | 1, via `with_capacity_in` + `extend` | a `let mut` binding where the chain used to be one expression |
+| C++23 | `ranges::to<std::pmr::vector<int>>(&arena)` | 1 on GCC 16.2; 8 on Debian clang 19 with libstdc++ 14, all in the arena | nothing in the syntax; the older library simply did not reserve |
+| TypeScript | not expressible: no allocator concept in the language | not applicable | none to pay, and no arena to have |
+
+The asymmetry worth keeping is the Rust one: immutability and the arena pull in opposite directions, because the only arena-aware way to gather an iterator is a container you mutate. C++ got the one-expression version because its rebuilding function takes constructor arguments; Rust's `FromIterator` takes none, so an allocator has no way in. Whether that is a missing `collect_in` or a sign that an allocator does not belong in the type at all is left open.
+
+---
+
+
+## [2026-12-04.md](entries/2026-12-04.md)
+
+### The functional angle: a capacity hint is a promise about the future, and three of the four languages let you break it one item at a time
+
+Draws on the Rust tip (`reserve_exact`). The shape is "make room for one more item inside a loop", measured with a counting allocator or counter on 100,000 items.
+
+| Language | Functional form | Allocations or capacity changes, n=100,000 | What it costs |
+| --- | --- | --- | --- |
+| Rust 1.100.0 | `values.reserve(1)` | 15 `realloc` calls | amortized by contract: at least double on growth |
+| Rust 1.100.0 | `values.reserve_exact(1)` | 99,999 `realloc` calls | exact by contract; you pay one per item |
+| C++20, GCC 16.2.0 | `hinted.reserve(hinted.size() + 1)` | 100,000 allocations (18 for plain `push_back`) | `reserve` never over-allocates, so the hint is exact by default |
+| F# on .NET 10.0.15 | `items.Capacity <- items.Count + 1` | 100,000 capacity changes (16 for plain `Add`) | the setter is exact; `Add` is what doubles |
+| TypeScript | none | not expressible | engines manage array growth; no capacity API to misuse |
+
+Immutability thread: all three measured rows need a mutable growable buffer, and F# needs `let mutable` only for the counter, not for the buffer's policy. The asymmetry worth noticing is that Rust is the only row where both policies are named methods on one type, so the reader sees which one a loop chose.
+
+Hanging thread: if the growth policy is a contract of the method you call, who writes that contract down in the code that depends on it?
+
+---
+
+
+## [2026-12-07.md](entries/2026-12-07.md)
+
+### The functional angle: a "maybe" carries one bit, and it costs between 0 and 24 bytes per element depending on whether the payload has a spare pattern
+
+Draws on the C++ tip (`std::optional` sizes) and the Rust tip (`Option` beside it), with F# and TypeScript measured for the same million "maybe doubles". Every language here writes the functional form the same way, as a value that is either something or nothing; what differs is where the "nothing" is stored.
+
+| Language | Functional form | 1M maybe-doubles | What it costs |
+| --- | --- | --- | --- |
+| F# | `float option` | 32,000,024 bytes allocated | a reference per slot plus a heap object per `Some`; `None` is `null` |
+| F# | `ValueOption<float>` | 16,000,024 bytes allocated | an 8-byte-aligned flag beside the value, the same layout as C++ |
+| C++ | `std::optional<double>` | 16,000,000 bytes | flag padded to `double` alignment; libstdc++ uses no spare pattern |
+| Rust | `Option<f64>` | 16 bytes each (`size_of`) | the same 16: every `f64` bit pattern is a valid float, so there is no niche |
+| TypeScript | `(number \| undefined)[]` | 8,006,336 bytes of heap (every other slot `undefined`), against 7,997,544 for plain numbers | nothing measurable on Node 26.14.0; why V8 did not box was not checked |
+
+The pointer-shaped "maybe" is where the languages split: Rust `Option<&u8>` is 8 bytes, C++ `optional<int*>` is 16 (null is a valid `int*`), C++26 `optional<int&>` is 8 on GCC 16.2.0, and F#'s `ValueOption<bool>` is 8 bytes where C++ `optional<bool>` is 2 and Rust `Option<bool>` is 1 (`sizeof<ValueOption<bool>>`, .NET 11). F# is the baseline because `option` is its default way to say "absent", and it is also the most expensive form in the table: the idiomatic shape is the one that allocates.
+
+If the representation of "nothing" is a property of the payload type, which of your domain types could give it a spare pattern on purpose (a non-zero id, a validated range), and in which language would the compiler actually use it?
+
+---
+
+
+## [2026-12-08.md](entries/2026-12-08.md)
+
+### The functional angle: a predicate in front of a partial function is two functions that can disagree, and a parse to Result is one
+
+Draws on the Rust tip (`is_numeric` then `parse`) and the C++ tip (swapped `clamp` bounds), with F# as the baseline because its `TryParse` and active patterns make "check" and "convert" one step by default.
+
+The shape is "parse, do not validate": instead of a boolean question followed by a conversion that assumes the answer, write one total function from the raw input to a result, and let every later step take the parsed type. Both traps today are the two-function version. The guard (`is_numeric`, "the operator surely typed min first") and the operation (`parse`, `clamp`) each have their own idea of what valid means, and nothing forces those ideas to match.
+
+```fsharp
+// F#: an active pattern turns "is it a quantity" and "which quantity" into one match
+open System
+
+let (|Quantity|_|) (raw_quantity: string) =
+    match Int32.TryParse raw_quantity with
+    | true, parsed_value -> Some parsed_value
+    | false, _ -> None
+
+for raw_quantity in [ "42"; "\u0663\u0664" ] do
+    match raw_quantity with
+    | Quantity parsed_value -> printfn "%s -> %d" raw_quantity parsed_value
+    | _ -> printfn "%A refused" raw_quantity
+```
+
+```rust
+// Rust: parse the bounds once, so no clamp anywhere can see them swapped
+#[derive(Clone, Copy, Debug)]
+struct ReplicaBounds {
+    min_replicas: u32,
+    max_replicas: u32,
+}
+
+impl ReplicaBounds {
+    fn try_new(min_replicas: u32, max_replicas: u32) -> Result<Self, String> {
+        match min_replicas <= max_replicas {
+            true => Ok(Self { min_replicas, max_replicas }),
+            false => Err(format!("min_replicas {min_replicas} > max_replicas {max_replicas}")),
+        }
+    }
+
+    fn clamp(self, requested_replicas: u32) -> u32 {
+        requested_replicas.clamp(self.min_replicas, self.max_replicas)
+    }
+}
+
+fn main() {
+    println!("{:?}", ReplicaBounds::try_new(10, 0).map(|bounds| bounds.clamp(5)));  // Err("min_replicas 10 > max_replicas 0")
+    println!("{:?}", ReplicaBounds::try_new(0, 10).map(|bounds| bounds.clamp(50))); // Ok(10)
+}
+```
+
+| Language | Functional form | Measured on `"\u0663\u0664"` | What it costs |
+| --- | --- | --- | --- |
+| F# | `Int32.TryParse` as a tuple, or an active pattern | `(false, 0)` | nothing; the out parameter becomes a tuple at the call site |
+| Rust | `str::parse::<u32>()` to `Result` | `Err(InvalidDigit)` | nothing, as long as nobody adds a pre-check with a different alphabet |
+| C++ | `std::from_chars` to `{ptr, ec}` | `invalid_argument`, 0 bytes consumed | a two-field result that must be checked twice (the 2026-11-29 tip) |
+| TypeScript | none built in; `Number()` is total but answers `NaN` | `NaN` | the failure is a value of the success type, so it travels until something else breaks |
+
+The asymmetry worth noticing is TypeScript: `Number` is already a total function, and that is the problem, because its failure case has the same type as its success case. The functional fix there is a parser that returns a union (Effect `Schema` is the usual vehicle; not measured today), which costs a dependency or a hand-written result type. In C++ the parse-once version of the bounds needs a class with a private constructor and a factory, which is the same idea at three times the ceremony. Where does your codebase still pass a raw `int` pair around after the one place that could have parsed it into a type?
+
+---
+
+
+## [2026-12-10.md](entries/2026-12-10.md)
+
+### The functional angle: a median by selection needs a mutable buffer in Rust and C++, and the immutable route in F# and TypeScript is a full sort
+
+Draws on the C++ tip (`nth_element`) and the TypeScript tip (`Float64Array` sort), with Rust's `select_nth_unstable` from [2026-09-03](2026-09-03.md) as the second selection row and F# as the language whose idiom is the immutable one.
+
+Selection is O(n) on average because it is allowed to move elements around, which is exactly what an immutable caller cannot let it do. Rust puts that cost in the signature: `select_nth_unstable` takes `&mut [T]`, so a caller holding `&[u32]` copies first and writes a `let mut` to do it.
+
+```rust
+// Rust (rustc 1.100.1)
+// Rust: selection needs &mut, so a caller holding &[u32] pays one copy
+fn upper_median(latencies_ms: &[u32]) -> Option<u32> {
+    let mut mut_window: Vec<u32> = latencies_ms.to_vec();
+    let middle_index = mut_window.len() / 2;
+    // select_nth_unstable panics on an empty slice, so check first
+    (!mut_window.is_empty()).then(|| *mut_window.select_nth_unstable(middle_index).1)
+}
+```
+
+F# keeps the input immutable for free, and pays in comparisons, because FSharp.Core has no selection to call:
+
+```fsharp
+// F# (F# 10, .NET 10.0.16)
+// F#: no selection in FSharp.Core, so the pure form is a sorted copy
+let upper_median (latencies_ms: int[]) =
+    let sorted_ms = Array.sort latencies_ms // a new array; the input is untouched
+    sorted_ms.[sorted_ms.Length / 2]
+```
+
+The C++ form is the C++ tip's `median_right`, a by-value copy into `std::nth_element`; the TypeScript form is the TypeScript tip's `fn_median_ms`, a `Float64Array` copy and a full sort.
+
+| Language | Functional form | Comparisons, n = 100,000 | What it costs |
+| --- | --- | --- | --- |
+| F# | `Array.sort` / `Array.sortWith` on the input | 1,840,311 (`Array.sortWith`) | no selection in FSharp.Core; the input stays untouched because the sort returns a copy; `Array.sort` took 5.6 ms |
+| Rust | `select_nth_unstable` on a `to_vec()` copy | 214,741, against 1,722,915 for `sort_unstable` | `&mut` in the signature, so one copy and one `let mut`; panics on an empty slice |
+| C++ | `std::nth_element` on a by-value copy | 264,544, against 1,980,784 for `std::sort` (libstdc++) | mutates its range; left part unordered, so an even-length median needs `std::max_element` |
+| TypeScript | `toSorted`, or `Float64Array.from(...).sort()` | 1,529,296 (`Array.prototype.sort` with a comparator) | no selection in the standard library; a full sort either way, and the typed copy is the cheap one |
+
+Each row used its own seeded generator, so the inputs share a size, not their values.
+
+The asymmetry is the finding. F#'s immutable median spent about 8.6 times the comparisons of Rust's selection (1,840,311 against 214,741); Rust's selection spent a copy and a `mut` binding, and C++ the same copy with no type to say so. No standard library of the four offers the median that is both linear and free of mutation.
+
+If one of these standard libraries grew a persistent order-statistic structure, which of the four could hold it without a single mutable binding, and what would each insert then cost?
+
+---
+
+
+## [2026-12-11.md](entries/2026-12-11.md)
+
+### The functional angle: a total function returns its failure as a value, and each of today's four tips is a partial function that panics, throws, or quietly says yes
+
+Draws on all four tips. Each tip has a conversion that is partial: it is defined for only some inputs, and it reacts badly to the rest. Rust's `remove` panics, F#'s `int` throws or accepts too much, C++'s `Role{..}` accepts everything, and TypeScript's `JSON.parse` returns `any`. The functional fix is the same shape every time: one function whose return type admits "no". What differs is who supplies that function.
+
+```ts
+// TypeScript, effect 4.2.1: a schema is the total version of JSON.parse
+import { Schema, Result } from "effect";
+
+const Session = Schema.Struct({ user_id: Schema.String, expires_at_ms: Schema.Number });
+const State = Schema.Struct({
+    sessions: Schema.ReadonlyMap(Schema.String, Session),
+    revoked: Schema.ReadonlySet(Schema.String),
+});
+const StateJson = Schema.toCodecJson(State); // Map and Set get a JSON form: arrays of entries
+
+const fnLoadState = (saved_text: string) => Schema.decodeUnknownResult(StateJson)(JSON.parse(saved_text));
+
+console.log(Result.isFailure(fnLoadState('{"sessions":{},"revoked":{}}'))); // true: Expected array at ["sessions"]
+```
+
+In TypeScript with effect 4.2.1, encoding through `StateJson` wrote `{"sessions":[["token-a",{...}]],"revoked":["token-z"]}`. Decoding that text succeeded, and `.get` and `.has` worked on the result. The empty `{}` snapshot from the tip came back as a failure, `SchemaError(Expected array ... at ["sessions"])`, instead of a value typed as `State`. In effect 4, `Either` is now called `Result`, so older examples that import `Either` do not compile.
+
+| Language | Total form | What it costs |
+| --- | --- | --- |
+| Rust | `Vec::try_remove -> Option<T>` (1.101) | nothing: std supplies it, `?` ends the call, and `swap_remove` still has no twin |
+| F# | `Int32.TryParse(text, NumberStyles.None, ..)` matched into `int option` | a tuple match and a `NumberStyles` you must know to ask for; the idiomatic `int` is the partial one |
+| C++ | a hand-written `role_from_wire -> std::optional<Role>` | std has no checked integer-to-enum conversion, so the valid range lives in your function and must change with the enum |
+| TypeScript | `Schema.decodeUnknownResult` with effect 4.2.1 | one schema per type, plus a dependency; the plain-TS alternative is a hand-written parser per field |
+
+The asymmetry worth noticing is where the total form lives. In Rust it is a standard library method. In F# it is a .NET method that the idiomatic FSharp.Core operator does not use. In C++ and TypeScript it is code you write or import. And in every row, the partial form is the shorter one to type.
+
+Which partial conversions in your code are still the short ones only because nobody has had to write the total version yet?
+
+---
 
